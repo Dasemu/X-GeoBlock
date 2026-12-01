@@ -20,6 +20,7 @@ jobs:
       - name: Check out the triggering commit
         uses: actions/checkout@v4
         with:
+          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
           fetch-depth: 0
 
       - name: Set up Node.js
