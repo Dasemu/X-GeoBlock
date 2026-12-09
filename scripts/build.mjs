@@ -6,7 +6,9 @@ import { spawnSync } from "node:child_process";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const dist = join(root, "dist");
 const baseManifest = JSON.parse(readFileSync(join(root, "manifest.json"), "utf8"));
-const version = baseManifest.version;
+// package.json is the single source of the release version (kept up to date by .github/workflows/version.yml).
+const version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
+baseManifest.version = version;
 const sharedFiles = [
   "background.js", "content.js", "content.css", "page-bridge.js", "icons", "lib", "options", "popup", "rules"
 ];
