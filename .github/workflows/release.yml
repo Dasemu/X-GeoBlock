@@ -1,84 +1,50 @@
-name: Build and release extensions
+name: Release
+
+# Every bump on main is tagged vX.Y.Z by version.yml; each tag builds the package and
+# publishes it as a release (GitHub Releases or Gitea Releases).
 
 on:
   push:
-    branches: [main]
+    tags: ["v*"]
 
 permissions:
   contents: write
-  pull-requests: read
-
-concurrency:
-  group: release-main
-  cancel-in-progress: false
 
 jobs:
   release:
-    if: ${{ !contains(github.event.head_commit.message, '[skip release]') }}
     runs-on: ubuntu-latest
     steps:
-      - name: Check out the triggering commit
-        uses: actions/checkout@v4
-        with:
-          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
-          fetch-depth: 0
+      - uses: actions/checkout@v4
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
 
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Run checks
-        run: npm run check
-
-      - name: Detect release type
-        id: release_type
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Build
         run: |
-          source_branch="$(gh api \
-            -H 'Accept: application/vnd.github+json' \
-            "/repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/pulls" \
-            --jq 'map(select(.base.ref == "main")) | .[0].head.ref // ""')"
-          if [ "$source_branch" = "development" ]; then
-            echo "kind=minor" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          npm ci
+          npm run build
+          # Keep only the packages in dist/, named with the tag.
+          find dist -mindepth 1 -maxdepth 1 -type d -exec rm -rf {} +
+          ls "dist/x-geoblock-chrome-${GITHUB_REF_NAME}.zip" "dist/x-geoblock-firefox-${GITHUB_REF_NAME}.xpi"
+
+      - name: Publish release
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          if [ "${GITEA_ACTIONS:-}" = true ]; then
+            api="$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY"
+            id=$(curl -fsS -X POST -H "Authorization: token $TOKEN" -H "Content-Type: application/json" \
+              "$api/releases" -d "{\"tag_name\":\"$tag\",\"name\":\"$tag\"}" | python3 -c 'import sys,json;print(json.load(sys.stdin)["id"])')
+            for f in dist/*; do
+              [ -f "$f" ] || continue
+              curl -fsS -X POST -H "Authorization: token $TOKEN" \
+                -F "attachment=@$f" "$api/releases/$id/assets?name=$(basename "$f")" >/dev/null
+            done
           else
-            echo "kind=patch" >> "$GITHUB_OUTPUT"
+            GH_TOKEN=$TOKEN gh release create "$tag" --title "$tag" --generate-notes dist/*
           fi
-
-      - name: Update main and bump version
-        id: version
-        env:
-          RELEASE_KIND: ${{ steps.release_type.outputs.kind }}
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout main
-          git pull --ff-only origin main
-          version="$(node scripts/bump-version.mjs "$RELEASE_KIND")"
-          git add manifest.json package.json package-lock.json
-          git commit -m "chore(release): v${version} [skip release]"
-          git push origin main
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - name: Build browser packages
-        run: npm run build
-
-      - name: Create tag and GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.version }}
-          RELEASE_KIND: ${{ steps.release_type.outputs.kind }}
-        run: |
-          git tag "v${VERSION}"
-          git push origin "v${VERSION}"
-          gh release create "v${VERSION}" \
-            "dist/x-geoblock-chrome-v${VERSION}.zip" \
-            "dist/x-geoblock-firefox-v${VERSION}.xpi" \
-            --target "$(git rev-parse HEAD)" \
-            --title "X GeoBlock v${VERSION}" \
-            --generate-notes
